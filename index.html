@@ -600,6 +600,7 @@ body.solo-lectura [onclick*="abrirLimpiar"],
 body.solo-lectura [onclick*="abrirDejar"],
 body.solo-lectura [onclick*="abrirReporte"],
 body.solo-lectura [onclick*="abrirConsumo"],
+body.solo-lectura [onclick*="abrirPagoConsumo"],
 body.solo-lectura [onclick*="abrirVentasSinCosto"],
 body.solo-lectura [onclick*="abrirRecordatorio"],
 body.solo-lectura [onclick*="guardar"],
@@ -11308,6 +11309,23 @@ window.navegarANotif = (notifId, seccion, itemId) => {
         <input type="number" inputmode="numeric" id="cons-total" class="f-input" readonly style="opacity:.6">
         <div id="prev-cons-total" style="font-size:12px;margin-top:4px;font-weight:700;color:var(--blue)"></div>
       </div>
+      <!-- 865. ¿Ya lo pagó? -->
+      <div class="f-group">
+        <label class="f-label">¿Ya lo pagó?</label>
+        <div class="seg">
+          <button type="button" id="cons-pg-debe" aria-pressed="true" onclick="setPagoConsumo('debe')">Queda debiendo</button>
+          <button type="button" id="cons-pg-todo" aria-pressed="false" onclick="setPagoConsumo('todo')">Pagó todo</button>
+          <button type="button" id="cons-pg-parte" aria-pressed="false" onclick="setPagoConsumo('parte')">Abonó una parte</button>
+        </div>
+        <div id="cons-pg-extra" style="display:none;margin-top:8px">
+          <input type="number" inputmode="numeric" id="cons-pg-valor" class="f-input" placeholder="¿Cuánto abonó?" style="display:none;margin-bottom:8px" oninput="previoCOP('cons-pg-valor','prev-cons-pg-valor')">
+          <div id="prev-cons-pg-valor" style="font-size:11px;margin:-4px 0 8px;font-weight:600"></div>
+          <div class="seg">
+            <button type="button" id="cons-mp-efectivo" aria-pressed="true" onclick="setMetodoPagoConsumo('efectivo')">💵 Efectivo</button>
+            <button type="button" id="cons-mp-transferencia" aria-pressed="false" onclick="setMetodoPagoConsumo('transferencia')">📲 Transferencia</button>
+          </div>
+        </div>
+      </div>
       <div class="modal-footer">
         <button class="btn" onclick="closeModal('modal-consumo')">Cancelar</button>
         <button class="btn btn-lime" onclick="guardarConsumo()">Registrar consumo</button>
@@ -11318,6 +11336,32 @@ window.navegarANotif = (notifId, seccion, itemId) => {
 
 // 315. Estado del consumo
 let consumidorActual = 'jero';
+// 865. Cómo quedó el pago del consumo al registrarlo, y con qué se pagó.
+let pagoConsumo = 'debe';
+let metodoPagoConsumo = 'efectivo';
+window.setPagoConsumo = (estado) => {
+  pagoConsumo = estado;
+  ['debe','todo','parte'].forEach(k => {
+    const b = document.getElementById('cons-pg-' + k);
+    if(b) b.setAttribute('aria-pressed', k === estado ? 'true' : 'false');
+  });
+  const extra = document.getElementById('cons-pg-extra');
+  const val = document.getElementById('cons-pg-valor');
+  if(extra) extra.style.display = estado === 'debe' ? 'none' : 'block';
+  if(val) {
+    val.style.display = estado === 'parte' ? 'block' : 'none';
+    if(estado === 'parte') { val.value = ''; setTimeout(() => val.focus(), 30); }
+  }
+  const prev = document.getElementById('prev-cons-pg-valor');
+  if(prev) prev.textContent = '';
+};
+window.setMetodoPagoConsumo = (m) => {
+  metodoPagoConsumo = m;
+  ['efectivo','transferencia'].forEach(k => {
+    const b = document.getElementById('cons-mp-' + k);
+    if(b) b.setAttribute('aria-pressed', k === m ? 'true' : 'false');
+  });
+};
 
 window.setConsumidor = (quien) => {
   consumidorActual = quien;
@@ -11396,6 +11440,8 @@ window.abrirModalConsumo = () => {
   document.getElementById('cons-total').value = '';
   const prev = document.getElementById('prev-cons-total');
   if(prev) prev.textContent = '';
+  setPagoConsumo('debe');               // 865
+  setMetodoPagoConsumo('efectivo');
   openModal('modal-consumo');
 };
 
@@ -11413,6 +11459,16 @@ window.guardarConsumo = async () => {
 
   const total = cant * costo;
 
+  // 865. Si ya pagó (todo o una parte), se valida ANTES de mover inventario.
+  let pagoAhora = 0;
+  if(pagoConsumo === 'todo') pagoAhora = Math.round(total);
+  else if(pagoConsumo === 'parte') {
+    pagoAhora = Math.round(Number(document.getElementById('cons-pg-valor').value) || 0);
+    if(pagoAhora <= 0) { alert('Escribe cuánto abonó, o marca "Queda debiendo"'); return; }
+    if(pagoAhora >= Math.round(total)) { alert('Si pagó el total, marca "Pagó todo"'); return; }
+  }
+  if(pagoAhora > 0 && !exigirMesAbierto(fecha, 'registrar el pago de un consumo')) return;
+
   // 316. Descontamos stock — el producto SÍ sale del inventario
   // 847. Sale de los lotes (FIFO) y queda anotado de cuál.
   const salCons = salidaConLotes(prod, cant);
@@ -11429,6 +11485,9 @@ window.guardarConsumo = async () => {
     fecha, createdAt: serverTimestamp()
   });
 
+  // 865. El pago entra como reembolso de socio (cobro): suma en caja, no en vendido.
+  if(pagoAhora > 0) await registrarPagoConsumo(consumidorActual, pagoAhora, fecha, metodoPagoConsumo, 'Pago de consumo · ' + prod.nombre);
+
   // 318. Notificación interna del consumo
   const nombreQuien = consumidorActual === 'jero' ? 'Jero' : 'Ángel';
   await pushNotif(
@@ -11439,8 +11498,149 @@ window.guardarConsumo = async () => {
   );
 
   closeModal('modal-consumo');
-  toast('✅ Consumo registrado — stock descontado');
+  toast('✅ Consumo registrado' + (pagoAhora >= Math.round(total) ? ' y pagado' : pagoAhora > 0 ? ' · abonó ' + fmt(pagoAhora) : '') + ' — stock descontado');
   renderPage('deudores');
+};
+
+// ============================================================
+// 865. PAGOS DE CONSUMO DE SOCIOS
+// Jero: "cuando Ángel y yo hacemos un consumo... si nosotros pagamos no me
+// estás dando la opción como que ya pagó o abonó".
+//
+// Igual que la deuda de un cliente (858), lo de cada socio es UNA cuenta:
+// lo consumido menos lo pagado. El pago se guarda como cobro de tipo
+// 'reembolso' (727) con `socio: 'jero'|'angel'`: así suma en caja y nunca
+// en lo vendido, sin código nuevo en ningún cálculo. Se reparte de forma
+// automática, del consumo más viejo al más nuevo, solo para mostrar el
+// estado de cada uno.
+//
+// Los reembolsos VIEJOS (mayo–septiembre, sin `socio`) pagaban el consumo de
+// la hoja de Google, que nunca entró a la app: no se cuentan aquí. Si se
+// contaran, los socios saldrían con saldo a favor que no existe.
+// ============================================================
+const SOCIO_NOMBRE_COBRO = { jero:'JERONIMO ARROYAVE', angel:'ANGEL CERTUCHE' };
+const SOCIO_NOMBRE_CORTO = { jero:'Jero', angel:'Ángel' };
+
+function cuentaConsumo(quien) {
+  const porFecha = (a, b) => (a.fecha||'') !== (b.fecha||'')
+    ? ((a.fecha||'') > (b.fecha||'') ? 1 : -1)
+    : (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0);
+  const consumos = (DATA.consumos||[]).filter(c => c.quien === quien).sort(porFecha);
+  const pagos = (DATA.cobros||[]).filter(c => c.socio === quien).sort(porFecha);
+  const total = consumos.reduce((s, c) => s + Math.round(Number(c.total||0)), 0);
+  const pagado = pagos.reduce((s, p) => s + Math.round(Number(p.total||0)), 0);
+  let resta = pagado;
+  const estado = {};
+  consumos.forEach(c => {
+    const t = Math.round(Number(c.total||0));
+    const parte = Math.min(t, Math.max(0, resta));
+    resta -= parte;
+    estado[c.id] = { pagado: parte, debe: t - parte };
+  });
+  return { quien, total, pagado, debe: Math.max(0, total - pagado), aFavor: Math.max(0, pagado - total), estado, pagos };
+}
+
+async function registrarPagoConsumo(quien, valor, fecha, metodo, nota) {
+  const datos = {
+    tipoMov: 'reembolso', socio: quien,
+    fecha, cliente: SOCIO_NOMBRE_COBRO[quien],
+    producto: nota || 'Pago de consumo', nota: nota || '',
+    total: valor, pagado: valor, saldo: 0, estadoPago: 'pagado',
+    metodoPago: metodo || 'efectivo',
+    canal: 'directo', cant: 1, precio: valor,
+    esManual: true, abonos: []
+  };
+  const ref = await addDoc(collection(db,'ventas'), { ...firmaRegistro(), ...datos, createdAt: serverTimestamp() });
+  await registrarEnBitacora({ accion:'creó', coleccion:'ventas', docId: ref.id,
+    titulo: 'Pago de consumo de ' + SOCIO_NOMBRE_CORTO[quien] + ' · ' + fmt(valor), cambios: [] });
+  await pushNotif('💵 Pago de consumo', SOCIO_NOMBRE_CORTO[quien] + ' pagó ' + fmt(valor) + ' de su consumo', 'abono', {seccion:'deudores'});
+}
+
+// Modal para pagar después (desde Deudores), contra la cuenta del socio.
+(function crearModalPagoConsumo() {
+  if(document.getElementById('modal-pago-consumo')) return;
+  const modal = document.createElement('div');
+  modal.className = 'modal-bg';
+  modal.id = 'modal-pago-consumo';
+  modal.innerHTML = `
+    <div class="modal" style="max-width:420px">
+      <div class="modal-header">
+        <span class="modal-title" id="pc-titulo">Pago de consumo</span>
+        <button class="modal-close" onclick="closeModal('modal-pago-consumo')">✕</button>
+      </div>
+      <div id="pc-resumen" style="background:var(--surface-2);border-radius:var(--radius);padding:11px 13px;margin-bottom:14px;font-size:13px;color:var(--ink-2)"></div>
+      <div class="f-group">
+        <label class="f-label">Fecha</label>
+        <input type="date" id="pc-fecha" class="f-input">
+      </div>
+      <div class="f-group">
+        <label class="f-label">¿Cuánto pagó? ($)</label>
+        <input type="number" inputmode="numeric" id="pc-valor" class="f-input" oninput="previoPagoConsumo()">
+        <div id="pc-prev" style="font-size:12px;margin-top:4px;font-weight:600"></div>
+      </div>
+      <div class="f-group">
+        <label class="f-label">¿Con qué pagó?</label>
+        <div class="seg">
+          <button type="button" id="pc-mp-efectivo" aria-pressed="true" onclick="setMetodoPagoPC('efectivo')">💵 Efectivo</button>
+          <button type="button" id="pc-mp-transferencia" aria-pressed="false" onclick="setMetodoPagoPC('transferencia')">📲 Transferencia</button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-lime" style="width:100%" onclick="guardarPagoConsumo()">Registrar pago</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+})();
+
+let pagoConsumoQuien = null;
+let metodoPagoPC = 'efectivo';
+window.setMetodoPagoPC = (m) => {
+  metodoPagoPC = m;
+  ['efectivo','transferencia'].forEach(k => {
+    const b = document.getElementById('pc-mp-' + k);
+    if(b) b.setAttribute('aria-pressed', k === m ? 'true' : 'false');
+  });
+};
+window.abrirPagoConsumo = (quien) => {
+  const c = cuentaConsumo(quien);
+  if(c.debe <= 0) { alert(SOCIO_NOMBRE_CORTO[quien] + ' no debe nada de consumo.'); return; }
+  pagoConsumoQuien = quien;
+  document.getElementById('pc-titulo').textContent = 'Pago de consumo — ' + SOCIO_NOMBRE_CORTO[quien];
+  document.getElementById('pc-resumen').innerHTML =
+    '<div style="font-size:15px;font-weight:700;color:var(--ink)">Debe ' + fmt(c.debe) + '</div>'
+    + '<div style="margin-top:2px">Consumió ' + fmt(c.total) + ' a precio de costo · ha pagado ' + fmt(c.pagado) + '</div>';
+  document.getElementById('pc-fecha').value = today();
+  document.getElementById('pc-valor').value = c.debe;
+  setMetodoPagoPC('efectivo');
+  previoPagoConsumo();
+  openModal('modal-pago-consumo');
+};
+window.previoPagoConsumo = () => {
+  const c = cuentaConsumo(pagoConsumoQuien);
+  const v = Math.round(Number(document.getElementById('pc-valor').value) || 0);
+  const el = document.getElementById('pc-prev');
+  if(v <= 0) { el.textContent = ''; return; }
+  if(v > c.debe) { el.innerHTML = '⚠️ Es más de lo que debe. Máximo: <strong>' + fmt(c.debe) + '</strong>'; el.style.color = 'var(--red)'; return; }
+  el.innerHTML = v === c.debe ? '✅ Queda <strong>sin deber nada</strong>' : 'Le queda debiendo <strong>' + fmt(c.debe - v) + '</strong>';
+  el.style.color = v === c.debe ? 'var(--green)' : 'var(--amber)';
+};
+let guardandoPagoConsumo = false;
+window.guardarPagoConsumo = async () => {
+  if(!exigirAdmin('registrar pagos')) return;
+  if(guardandoPagoConsumo) return;
+  const quien = pagoConsumoQuien;
+  const c = cuentaConsumo(quien);
+  const valor = Math.round(Number(document.getElementById('pc-valor').value) || 0);
+  const fecha = document.getElementById('pc-fecha').value || today();
+  if(valor <= 0) { alert('Escribe cuánto pagó'); return; }
+  if(valor > c.debe) { alert('Es más de lo que debe: ' + fmt(c.debe)); return; }
+  if(!exigirMesAbierto(fecha, 'registrar el pago de un consumo')) return;
+  guardandoPagoConsumo = true;
+  try {
+    await registrarPagoConsumo(quien, valor, fecha, metodoPagoPC, 'Pago de consumo');
+    closeModal('modal-pago-consumo');
+    toast('✅ ' + fmt(valor) + ' registrado — ' + (valor === c.debe ? 'quedó sin deber nada' : 'debe ' + fmt(c.debe - valor)));
+  } finally { guardandoPagoConsumo = false; }
 };
 
 // ============================================================
@@ -11596,9 +11796,9 @@ function renderDeudores() {
 
   // --- SECCIÓN B: Consumo interno ---
   // 321. Totales por persona
-  const totalJero  = DATA.consumos.filter(function(c){return c.quien==='jero';}).reduce(function(s,c){return s+Number(c.total||0);},0);
-  const totalAngel = DATA.consumos.filter(function(c){return c.quien==='angel';}).reduce(function(s,c){return s+Number(c.total||0);},0);
-  const totalConsumos = totalJero + totalAngel;
+  // 865. Lo que debe cada uno ya descuenta lo que ha pagado.
+  const ctaJero = cuentaConsumo('jero'), ctaAngel = cuentaConsumo('angel');
+  const totalConsumos = ctaJero.total + ctaAngel.total;
 
   // 322. Tabla de registros ordenada por fecha
   const consumosOrd = [...DATA.consumos].sort(function(a,b){
@@ -11609,6 +11809,13 @@ function renderDeudores() {
   let filasConsumo = '';
   consumosOrd.forEach(function(c) {
     const esJero = c.quien === 'jero';
+    // 865. Estado de cada consumo, repartiendo lo pagado del más viejo al más nuevo.
+    const est = (esJero ? ctaJero : ctaAngel).estado[c.id] || { pagado:0, debe:Math.round(Number(c.total||0)) };
+    const estadoHtml = est.debe <= 0
+      ? '<span style="font-size:11px;color:var(--ink-3)">✓ Pagado</span>'
+      : est.pagado > 0
+        ? '<span style="font-size:11px;color:var(--amber-ink)">Abonó ' + fmt(est.pagado) + ' · debe ' + fmt(est.debe) + '</span>'
+        : '<span style="font-size:11px;color:var(--red-ink)">Debe ' + fmt(est.debe) + '</span>';
     filasConsumo += '<tr>'
       + '<td style="color:var(--ink-3)">' + (c.fecha||'') + '</td>'
       + '<td><span class="badge b-gray">'
@@ -11616,13 +11823,14 @@ function renderDeudores() {
       + '<td style="font-weight:500">' + (c.nombre||'') + '</td>'
       + '<td style="text-align:center">' + (c.cant||0) + '</td>'
       + '<td style="color:var(--ink-3)">' + fmt(c.costoPorUnidad||0) + '</td>'
-      + '<td style="font-weight:600;color:var(--blue)">' + fmt(c.total||0) + '</td>'
+      + '<td style="font-weight:600;color:var(--ink)">' + fmt(c.total||0) + '</td>'
+      + '<td>' + estadoHtml + '</td>'
       + '<td><button class="btn btn-xs btn-danger" onclick="eliminarConsumo(\'' + c.id + '\',\'' + c.prodId + '\',' + (c.cant||0) + ')">✕</button></td>'
     + '</tr>';
   });
 
   const tablaConsumo = DATA.consumos.length
-    ? '<div class="table-wrap"><table class="tbl"><thead><tr><th>Fecha</th><th>Quién</th><th>Producto</th><th>Cant.</th><th>Costo unit.</th><th>Total costo</th><th></th></tr></thead><tbody>' + filasConsumo + '</tbody></table></div>'
+    ? '<div class="table-wrap"><table class="tbl"><thead><tr><th>Fecha</th><th>Quién</th><th>Producto</th><th>Cant.</th><th>Costo unit.</th><th>Total costo</th><th>Estado</th><th></th></tr></thead><tbody>' + filasConsumo + '</tbody></table></div>'
     : '<div class="empty-state"><div class="empty-state-icon">📦</div><div class="empty-state-text">Sin consumos registrados</div><div class="empty-state-sub">Registra lo que Ángel o Jero retiran del inventario</div></div>';
 
   document.getElementById('page-deudores').innerHTML =
@@ -11643,13 +11851,38 @@ function renderDeudores() {
       + '<button class="btn btn-sm btn-lime" onclick="abrirModalConsumo()">+ Registrar consumo</button>'
     + '</div>'
     + '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-bottom:16px">'
-      + '<div class="metric-card"><div class="metric-label">Jero debe</div><div class="metric-value" style="font-size:18px;color:var(--ink)">' + fmt(totalJero) + '</div><div class="metric-sub">a precio de costo</div></div>'
-      + '<div class="metric-card"><div class="metric-label">Ángel debe</div><div class="metric-value" style="font-size:18px;color:var(--ink)">' + fmt(totalAngel) + '</div><div class="metric-sub">a precio de costo</div></div>'
+      + tarjetaSocio(ctaJero) + tarjetaSocio(ctaAngel)
       + '<div class="metric-card"><div class="metric-label">Total consumo</div><div class="metric-value" style="font-size:18px;color:var(--ink)">' + fmt(totalConsumos) + '</div><div class="metric-sub">' + DATA.consumos.length + ' registros</div></div>'
     + '</div>'
-    + '<div class="card">' + tablaConsumo + '</div>';
+    + '<div class="card">' + tablaConsumo + '</div>'
+    + pagosConsumoHtml(ctaJero, ctaAngel);
 }
 
+
+// 865. Tarjeta de cada socio: lo que debe, de dónde sale y el botón para pagar.
+function tarjetaSocio(cta) {
+  const nombre = SOCIO_NOMBRE_CORTO[cta.quien];
+  const valor = cta.aFavor > 0 ? fmt(cta.aFavor) : fmt(cta.debe);
+  return '<div class="metric-card">'
+    + '<div class="metric-label">' + nombre + (cta.aFavor > 0 ? ' tiene a favor' : ' debe') + '</div>'
+    + '<div class="metric-value" style="font-size:18px;color:' + (cta.debe > 0 ? 'var(--red-ink)' : 'var(--ink)') + '">' + valor + '</div>'
+    + '<div class="metric-sub">consumió ' + fmt(cta.total) + (cta.pagado > 0 ? ' · pagó ' + fmt(cta.pagado) : '') + '</div>'
+    + (cta.debe > 0 ? '<button class="btn btn-sm btn-lime" style="margin-top:8px;width:100%" onclick="abrirPagoConsumo(\'' + cta.quien + '\')">💵 Pagar</button>' : '')
+  + '</div>';
+}
+// 865. Los pagos registrados, con su ✕ por si se metió uno de más (va a la papelera).
+function pagosConsumoHtml(a, b) {
+  const pagos = [...a.pagos, ...b.pagos].sort((x, y) => (y.fecha||'') > (x.fecha||'') ? 1 : -1);
+  if(!pagos.length) return '';
+  return '<div class="card" style="margin-top:12px"><div class="sec-title" style="margin-bottom:6px">Pagos de consumo</div>'
+    + pagos.map(p => '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:7px 0;border-top:1px solid var(--border);font-size:12.5px">'
+        + '<div><div style="font-weight:500;color:var(--ink)">' + SOCIO_NOMBRE_CORTO[p.socio] + ' · ' + fmt(p.total) + '</div>'
+        + '<div style="color:var(--ink-3);font-size:11px">' + fCorta(p.fecha) + ' · ' + (p.metodoPago === 'transferencia' ? '📲 transferencia' : '💵 efectivo')
+          + (autorCorto(p) ? ' · registró ' + autorCorto(p) : '') + '</div></div>'
+        + '<button class="btn btn-xs btn-danger" onclick="eliminarDoc(\'ventas\',\'' + p.id + '\')">✕</button>'
+      + '</div>').join('')
+  + '</div>';
+}
 
 // 323. Eliminar consumo — devuelve el stock al inventario
 window.eliminarConsumo = async (id, prodId, cant) => {

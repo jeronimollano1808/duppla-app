@@ -1712,3 +1712,13 @@ Jero: *"cuando Green Roots me debe algo de hace un mes y hoy compro algo más, a
 - **Causa:** `calcularDeudores` y `cuentaDe` agrupaban por el nombre **exacto**, y unas ventas decían "GREEN ROOTS" y otras "GREEN ROOTS." (hay dos registros de distribuidor con esos nombres). Ahora agrupan por `claveDeudor(nombre)` = `claveBusqueda` (791): ignora puntuación, tildes y mayúsculas. Solo se junta lo idéntico salvo puntuación; "David Inpec" e "Inpec" siguen aparte (14.17).
 - La tarjeta muestra el nombre del distribuidor registrado si alguna venta lo tiene, si no el de la venta más reciente. `cuentaDe` y `abrirRecordatorioCobro` aceptan el nombre o la clave y devuelven el nombre legible. El abono a la cuenta (858) reparte entre todas las ventas de la clave.
 - **Detalle plegado:** la tarjeta dice "N compras pendientes · desde 18 nov" y un botón **▼ Ver qué debe** abre compra por compra, de la más vieja a la más nueva: fecha, hace cuántos días, cuánto valía, cuánto abonó y lo que falta. Estado en `deudoresAbiertos` (Set del módulo) para sobrevivir al `onSnapshot`.
+
+
+### 14.59 Pagos de consumo de socios (comentario 865) — Jero, 18 dic 2026
+
+Jero: *"cuando Ángel y yo hacemos un consumo, se registra el consumo, pero si nosotros pagamos no me estás dando la opción como que ya pagó o abonó"*.
+
+- **Al registrar un consumo**, `modal-consumo` pregunta **¿Ya lo pagó?**: Queda debiendo (por defecto, como antes) · Pagó todo · Abonó una parte, y con qué (efectivo/transferencia). Se valida antes de mover inventario.
+- **Después**, en Deudores, cada socio tiene su tarjeta ("Jero debe $X · consumió · pagó") con **💵 Pagar** (`abrirPagoConsumo` → `modal-pago-consumo`, `guardarPagoConsumo`, candado de doble toque y de mes cerrado). La tabla de consumos tiene columna **Estado** (✓ Pagado / Abonó X · debe Y / Debe X) y debajo va la lista de **Pagos de consumo** con ✕ (pasa por la papelera).
+- **Modelo:** lo de cada socio es UNA cuenta (como 858): consumido − pagado. El pago se guarda con `registrarPagoConsumo` como cobro `tipoMov:'reembolso'` (727) en `ventas` con **`socio:'jero'|'angel'`**, `cliente` = JERONIMO ARROYAVE / ANGEL CERTUCHE. Así suma en caja y nunca en vendido, sin tocar ningún cálculo. `cuentaConsumo(quien)` reparte lo pagado del consumo más viejo al más nuevo solo para mostrar el estado.
+- **Los reembolsos viejos (mayo–sept, sin `socio`) NO cuentan**: pagaban el consumo de la hoja de Google, que nunca entró a la app (los consumos de la app empiezan el 20 oct 2026). Si contaran, los socios saldrían con saldo a favor falso. Si se borra un consumo ya pagado, la tarjeta muestra "tiene a favor".
