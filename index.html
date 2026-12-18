@@ -3313,14 +3313,30 @@ const UMBRAL_MORA_DIAS = 8;
 // 576. calcularDeudores — agrupa las ventas con saldo pendiente por cliente y
 // calcula días de mora. Única fuente de verdad para Deudores, el badge del
 // menú lateral y el aviso automático de mora al abrir la app.
+// 864. Se agrupa por claveBusqueda (791), no por el nombre exacto. Jero:
+//      Green Roots salía DOS veces en Deudores —"GREEN ROOTS" y "GREEN
+//      ROOTS."— porque unas ventas llevan punto y otras no. La deuda de una
+//      persona es una sola (858), y eso incluye no partirla por un punto.
+//      `clave` es la que usan cuentaDe y el recordatorio; `cliente` es el
+//      nombre que se muestra: el del distribuidor registrado si lo hay, si no
+//      el de la venta más reciente.
+function claveDeudor(nombre) {
+  return claveBusqueda(nombre || 'Sin nombre') || 'SIN NOMBRE';
+}
 function calcularDeudores() {
   const hoy = new Date();
   const deudaMap = {};
   DATA.ventas.filter(v => saldoReal(v) > 0).forEach(v => {
-    const key = v.cliente || 'Sin nombre';
-    if(!deudaMap[key]) deudaMap[key] = { cliente:key, ventas:[], total:0 };
-    deudaMap[key].ventas.push(v);
-    deudaMap[key].total += Number(v.saldo||0);
+    const key = claveDeudor(v.cliente);
+    if(!deudaMap[key]) deudaMap[key] = { clave:key, cliente:v.cliente || 'Sin nombre', ventas:[], total:0, _fecha:'' };
+    const d = deudaMap[key];
+    d.ventas.push(v);
+    d.total += Number(v.saldo||0);
+    const dist = v.distribuidorId && (DATA.distribuidores||[]).find(x => x.id === v.distribuidorId);
+    if(dist) d.cliente = dist.nombre;
+    else if(!d._dist && (v.fecha||'') >= d._fecha) d.cliente = v.cliente || 'Sin nombre';
+    if(dist) d._dist = true;
+    if((v.fecha||'') > d._fecha) d._fecha = v.fecha || '';
   });
   Object.values(deudaMap).forEach(d => {
     let maxDias = 0;
@@ -6098,7 +6114,9 @@ let abonoCuenta = null;  // { cliente, abonables:[], bloqueadas:[], maximo }
 //      Se agrupa por el nombre EXACTO, igual que calcularDeudores (576), para
 //      que el total del abono sea el mismo que la tarjeta tiene en pantalla.
 function cuentaDe(cliente) {
-  const suyas = DATA.ventas.filter(v => (v.cliente || 'Sin nombre') === cliente && saldoReal(v) > 0);
+  // 864. Mismo agrupamiento que calcularDeudores: acepta el nombre o la clave.
+  const clave = claveDeudor(cliente);
+  const suyas = DATA.ventas.filter(v => claveDeudor(v.cliente) === clave && saldoReal(v) > 0);
   const porFecha = (a, b) => a.fecha !== b.fecha
     ? (a.fecha > b.fecha ? 1 : -1)
     : (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0);
@@ -6106,7 +6124,8 @@ function cuentaDe(cliente) {
   const bloqueadas = suyas.filter(v => cierreDeFecha(v.fecha)).sort(porFecha);
   const todas = [...suyas].sort(porFecha);
   return {
-    cliente,
+    // 864. El nombre que se muestra: el de la venta más reciente (puede llegar la clave).
+    cliente: (todas[todas.length-1] && todas[todas.length-1].cliente) || cliente,
     abonables, bloqueadas,
     pendientes: todas.length,
     desde: todas[0]?.fecha || '',
@@ -6217,15 +6236,15 @@ window.abrirAbonoCuenta = (cliente) => {
   const c = cuentaDe(cliente);
   if(!c.abonables.length) {
     alert(c.bloqueado > 0
-      ? 'Toda la deuda de ' + cliente + ' (' + fmt(c.bloqueado) + ') está en meses ya cerrados.\n\n'
+      ? 'Toda la deuda de ' + c.cliente + ' (' + fmt(c.bloqueado) + ') está en meses ya cerrados.\n\n'
         + 'Para abonarle hay que reabrir ese mes en Informes, o registrarlo como "Cobro de cuenta".'
-      : cliente + ' no tiene saldo pendiente.');
+      : c.cliente + ' no tiene saldo pendiente.');
     return;
   }
   abonoCuenta = c;
   abonoVentaId = null;
 
-  document.getElementById('abono-titulo').textContent = 'Abono — ' + cliente;
+  document.getElementById('abono-titulo').textContent = 'Abono — ' + c.cliente;
   document.getElementById('abono-resumen').innerHTML =
     '<div style="font-size:15px;font-weight:700">Debe ' + fmt(c.total) + '</div>'
     + '<div style="margin-top:2px">' + c.pendientes + ' venta(s) pendiente(s)'
@@ -11474,6 +11493,14 @@ function avisoSaldosDescuadradosHtml() {
     + filas + '</div>';
 }
 
+// 864. Qué tarjetas de Deudores están abiertas. Vive en el módulo para que
+//      sobreviva al re-render de cada onSnapshot.
+const deudoresAbiertos = new Set();
+window.toggleDeudor = (clave) => {
+  if(deudoresAbiertos.has(clave)) deudoresAbiertos.delete(clave); else deudoresAbiertos.add(clave);
+  renderDeudores();
+};
+
 function renderDeudores() {
   // --- SECCIÓN A: Deudores externos ---
   // 320. Agrupamos ventas con saldo > 0 por cliente (ver calcularDeudores, 576)
@@ -11492,18 +11519,30 @@ function renderDeudores() {
       //      el total; esta lista queda como lo que siempre debió ser: la
       //      explicación de de dónde sale esa deuda, no un menú de decisiones.
       //      (El abono a UNA venta puntual sigue existiendo en Ventas.)
+      // 864. El detalle va plegado: la tarjeta dice cuánto debe y desde
+      //      cuándo; al tocar "Ver qué debe" se abre compra por compra, de la
+      //      más vieja a la más nueva, con fecha, lo que valía, lo que abonó
+      //      y lo que falta.
       let detalles = '';
       let bloqueadoCard = 0;
-      d.ventas.forEach(function(v) {
+      const ventasOrd = [...d.ventas].sort(function(a,b){ return (a.fecha||'') < (b.fecha||'') ? -1 : (a.fecha||'') > (b.fecha||'') ? 1 : 0; });
+      ventasOrd.forEach(function(v) {
         const cerrado = cierreDeFecha(v.fecha);
         if(cerrado) bloqueadoCard += saldoReal(v);
-        detalles += '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border);font-size:12px">'
-          + '<div><div style="font-weight:500;color:var(--ink)">' + (v.producto||'') + '</div>'
-          + '<div style="color:var(--ink-3)">' + (v.fecha||'') + ' · Total: ' + fmt(v.total)
+        const abono = Math.round(Number(v.pagado||0));
+        const dias = v.fecha ? Math.floor((Date.now() - new Date(v.fecha + 'T00:00:00')) / 86400000) : null;
+        detalles += '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--border);font-size:12px">'
+          + '<div style="min-width:0"><div style="font-weight:500;color:var(--ink)">' + escTxt(v.producto||'') + '</div>'
+          + '<div style="color:var(--ink-3)">' + (fCorta(v.fecha) || '—')
+            + (dias !== null ? ' · ' + (dias === 0 ? 'hoy' : 'hace ' + dias + ' día' + (dias !== 1 ? 's' : '')) : '')
+            + ' · valía ' + fmt(v.total)
+            + (abono > 0 ? ' · abonó ' + fmt(abono) : '')
             + (cerrado ? ' · 🔒 mes cerrado' : '') + '</div></div>'
-          + '<span style="font-weight:700;color:var(--red)">' + fmt(v.saldo) + '</span>'
+          + '<span style="font-weight:700;color:var(--red);white-space:nowrap">' + fmt(v.saldo) + '</span>'
         + '</div>';
       });
+      const abierto = deudoresAbiertos.has(d.clave);
+      const desde = ventasOrd[0] && ventasOrd[0].fecha;
       const notaBloqueada = bloqueadoCard > 0
         ? '<div style="font-size:11px;color:var(--ink-3);margin-top:8px;line-height:1.45">'
           + '🔒 ' + fmt(bloqueadoCard) + ' está en meses ya cerrados: no entra en el abono. '
@@ -11513,7 +11552,7 @@ function renderDeudores() {
       const moraBadge = d.enMora
         ? '<div style="font-size:10px;font-weight:700;color:var(--red);margin-top:3px">⏰ ' + d.diasMora + ' días en mora</div>'
         : (d.diasMora > 0 ? '<div style="font-size:10px;color:var(--ink-3);margin-top:3px">' + d.diasMora + ' día' + (d.diasMora!==1?'s':'') + ' desde la venta más antigua</div>' : '');
-      const nombreSeg = d.cliente.replace(/'/g,"\\'");
+      const nombreSeg = escAttr(d.clave);   // 864. la clave junta las dos formas de escribir el nombre
       const btnRecordatorio = d.enMora
         ? '<button class="btn btn-sm" style="color:var(--green);border-color:var(--green-bd);margin-top:8px" onclick="abrirRecordatorioCobro(\'' + nombreSeg + '\')">💬 Generar recordatorio</button>'
         : '';
@@ -11532,7 +11571,8 @@ function renderDeudores() {
               + ' onclick="abrirFichaCliente(\'' + escAttr(d.cliente) + '\')"'
               + ' style="display:inline-flex;align-items:center;gap:4px">'
               + escTxt(d.cliente) + '<span class="ver-mas">›</span></div>'
-              + '<div class="list-card-sub">' + d.ventas.length + ' venta(s) pendiente(s)</div>'
+              + '<div class="list-card-sub">' + d.ventas.length + (d.ventas.length === 1 ? ' compra pendiente' : ' compras pendientes')
+                + (desde ? ' · desde ' + fCorta(desde) : '') + '</div>'
               + moraBadge
             + '</div>'
           + '</div>'
@@ -11544,7 +11584,10 @@ function renderDeudores() {
             + '</div>'
           + '</div>'
         + '</div>'
-        + '<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">' + detalles + notaBloqueada + '</div>'
+        + '<button class="btn btn-sm" style="width:100%;margin-top:12px" onclick="toggleDeudor(\'' + escAttr(d.clave) + '\')">'
+          + (abierto ? '▲ Ocultar' : '▼ Ver qué debe (' + d.ventas.length + ')') + '</button>'
+        + (abierto ? '<div style="margin-top:6px">' + detalles + notaBloqueada + '</div>'
+                   : (notaBloqueada ? '<div>' + notaBloqueada + '</div>' : ''))
       + '</div>';
     });
   }
@@ -11694,7 +11737,8 @@ window.corregirPrecioVenta = async (ventaId, precioCorrecto) => {
 //      texto libre), pedimos el número solo al momento de enviar.
 // ============================================================
 window.abrirRecordatorioCobro = (nombreCliente) => {
-  const ventasCliente = DATA.ventas.filter(v => (v.cliente||'Sin nombre') === nombreCliente && saldoReal(v) > 0);
+  const ventasCliente = DATA.ventas.filter(v => claveDeudor(v.cliente) === claveDeudor(nombreCliente) && saldoReal(v) > 0);   // 864
+  if(ventasCliente.length) nombreCliente = ventasCliente[ventasCliente.length-1].cliente || nombreCliente;   // 864. nombre legible, no la clave
   const totalDeuda = Math.round(ventasCliente.reduce((s,v) => s + Number(v.saldo||0), 0));
   const HOY_M = new Date();
   let diasMora = 0;

@@ -1703,3 +1703,12 @@ Jero: *"necesito saber qué le he llevado a la tienda y si ya han vendido produc
 - La fecha de la primera entrega sale de `creadoEnFecha` (la `fecha` de la entrega se pisa con cada reposición, 654). Registros viejos sin firma y con reposiciones: la primera entrega sale sin fecha ("—"), no con una inventada.
 - No escribe nada; el visitante también lo ve.
 - **863. El PDF no lleva plata.** Jero: *"no me gustaría que ellos vieran el valor total que nos deben... solamente como si fuera un inventario"*. La hoja se le entrega a la tienda: solo nombre, fecha de corte, unidades (llevado/vendido/devuelto/tiene hoy, por producto) y movimientos con fecha. Los valores y el saldo se quedan solo en el modal dentro de la app.
+
+
+### 14.58 Deudores: una tarjeta por persona y el detalle plegado (comentario 864) — Jero, 18 dic 2026
+
+Jero: *"cuando Green Roots me debe algo de hace un mes y hoy compro algo más, aparecen 2 veces que me debe... podríamos optimizar en una sola parte... un desprendible donde podamos ver qué es lo que nos debe y las fechas"*.
+
+- **Causa:** `calcularDeudores` y `cuentaDe` agrupaban por el nombre **exacto**, y unas ventas decían "GREEN ROOTS" y otras "GREEN ROOTS." (hay dos registros de distribuidor con esos nombres). Ahora agrupan por `claveDeudor(nombre)` = `claveBusqueda` (791): ignora puntuación, tildes y mayúsculas. Solo se junta lo idéntico salvo puntuación; "David Inpec" e "Inpec" siguen aparte (14.17).
+- La tarjeta muestra el nombre del distribuidor registrado si alguna venta lo tiene, si no el de la venta más reciente. `cuentaDe` y `abrirRecordatorioCobro` aceptan el nombre o la clave y devuelven el nombre legible. El abono a la cuenta (858) reparte entre todas las ventas de la clave.
+- **Detalle plegado:** la tarjeta dice "N compras pendientes · desde 18 nov" y un botón **▼ Ver qué debe** abre compra por compra, de la más vieja a la más nueva: fecha, hace cuántos días, cuánto valía, cuánto abonó y lo que falta. Estado en `deudoresAbiertos` (Set del módulo) para sobrevivir al `onSnapshot`.
